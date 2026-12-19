@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Sniffer Simulator VR</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<style>
+  html, body { margin: 0; padding: 0; overflow: hidden; background: #000; height: 100%; }
+  canvas { display: block; }
+  #vrButton {
+    position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+    padding: 14px 28px; font-size: 18px; font-family: Arial, sans-serif;
+    background: #2a6; color: #fff; border: none; border-radius: 8px;
+    cursor: pointer; z-index: 10;
+  }
+  #vrButton:hover { background: #3b7; }
+  #vrButton:disabled { background: #555; cursor: default; }
+  #fadeOverlay {
+    position: fixed; inset: 0; background: #000; opacity: 0;
+    pointer-events: none; z-index: 5;
+  }
+</style>
+</head>
+<body>
+
+<button id="vrButton">Войти в VR</button>
+<div id="fadeOverlay"></div>
+
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+// ============================================================
+//  РЕНДЕР
+// ============================================================
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.xr.enabled = true;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.appendChild(renderer.domElement);
+
+// ============================================================
+//  СЦЕНА
+// ============================================================
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x0a0705);
+scene.fog = new THREE.Fog(0x0a0705, 8, 22);
+
+// ============================================================
+//  СВЕТ
+// ============================================================
+scene.add(new THREE.AmbientLight(0xffffff, 0.4));
+
+const keyLight = new THREE.DirectionalLight(0xfff0d0, 1.2);
+keyLight.position.set(4, 8, 4);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(1024, 1024);
+keyLight.shadow.camera.left = -8;
+keyLight.shadow.camera.right = 8;
+keyLight.shadow.camera.top = 8;
+keyLight.shadow.camera.bottom = -8;
+scene.add(keyLight);
+
+const fillLight = new THREE.PointLight(0xffd0a0, 0.6, 12);
+fillLight.position.set(-3, 3, 3);
+scene.add(fillLight);
+
+// ============================================================
+//  ПРОЦЕДУРНЫЕ ТЕКСТУРЫ
+// ============================================================
+function makeCanvasTexture(w, h, draw) {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d');
+  draw(ctx, w, h);
+  const tex = new THREE.CanvasTexture(c);
+  tex.magFilter = THREE.NearestFilter;
+  tex.minFilter = THREE.NearestFilter;
+  return tex;
+}
+
+const texFloor = makeCanvasTexture(128, 128, (ctx, w, h) => {
+  for (let y = 0; y < h; y += 16) {
+    for (let x = 0; x < w; x += 32) {
+      const board = ((x / 32) + (y / 16)) % 2;
+      const base = 40 + board * 15;
+      const r = base + Math.random() * 12 - 6;
+      ctx.fillStyle = `rgb(${r|0}, ${(r*0.7)|0}, ${(r*0.5)|0})`;
+      ctx.fillRect(x, y, 32, 16);
+    }
+  }
+});
+texFloor.wrapS = texFloor.wrapT = THREE.RepeatWrapping;
+texFloor.repeat.set(8, 8);
+
+const texTable = makeCanvasTexture(256, 256, (ctx, w, h) => {
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const wave = 10 * Math.sin(y * 0.15) + Math.random() * 10 - 5;
+      const r = 150 + wave, g = 100 + wave * 0.7, b = 50 + wave * 0.4;
+      ctx.fillStyle = `rgb(${Math.min(255, r)|0}, ${Math.min(255, g)|0}, ${Math.min(255, b)|0})`;
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+});
+texTable.wrapS = texTable.wrapT = THREE.RepeatWrapping;
+texTable.repeat.set(2, 1);
+
+const texWood = makeCanvasTexture(64, 64, (ctx, w, h) => {
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const wave = 8 * Math.sin(y * 0.4) + Math.random() * 6 - 3;
+      ctx.fillStyle = `rgb(${(90+wave)|0}, ${(55+wave)|0}, ${(25+wave*0.5)|0})`;
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+});
+
+const texPowder = makeCanvasTexture(64, 64, (ctx, w, h) => {
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const v = 235 + Math.random() * 20 - 10;
+      ctx.fillStyle = `rgb(${v|0}, ${v|0}, ${v|0})`;
+      ctx.fillRect(x, y, 1, 1);
+    }
+  }
+});
+
+const texCard = makeCanvasTexture(256, 160, (ctx, w, h) => {
+  ctx.fillStyle = '#264d99'; ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = '#1a2640'; ctx.fillRect(w*0.08, h*0.15, w*0.84, h*0.14);
+  ctx.fillStyle = '#ebc64c'; ctx.fillRect(w*0.65, h*0.62, w*0.18, h*0.18);
+  ctx.fillStyle = 'rgba(255,255,255,0.15)';
+  ctx.beginPath(); ctx.ellipse(w*0.3, h*0.55, w*0.2, h*0.25, 0, 0, Math.PI*2); ctx.fill();
+});
+
+const texBill = makeCanvasTexture(320, 160, (ctx, w, h) => {
+  ctx.fillStyle = '#6eaa78'; ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = '#476e4c'; ctx.lineWidth = 10; ctx.strokeRect(5, 5, w-10, h-10);
+  ctx.fillStyle = '#e8e8d8';
+  ctx.beginPath(); ctx.ellipse(w/2, h/2, w*0.22, h*0.3, 0, 0, Math.PI*2); ctx.fill();
+  ctx.fillStyle = '#335a33'; ctx.font = 'bold 48px Arial';
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('500', w/2, h/2);
+  ctx.fillStyle = '#476e4c';
+  ctx.beginPath();
+  ctx.arc(30, 30, 12, 0, Math.PI*2); ctx.arc(w-30, 30, 12, 0, Math.PI*2);
+  ctx.arc(30, h-30, 12, 0, Math.PI*2); ctx.arc(w-30, h-30, 12, 0, Math.PI*2);
+  ctx.fill();
+});
+
+const texPacket = makeCanvasTexture(256, 256, (ctx, w, h) => {
+  ctx.fillStyle = 'rgba(200, 220, 235, 0.85)'; ctx.fillRect(0, 0, w, h);
+  ctx.fillStyle = '#8c99a6'; ctx.fillRect(0, 0, w, h*0.12);
+  ctx.fillStyle = '#5c6a78'; ctx.fillRect(0, h*0.12, w, 3);
+  ctx.fillStyle = '#f5f5f5'; ctx.fillRect(w*0.1, h*0.35, w*0.8, h*0.55);
+  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  for (let i = 0; i < 8; i++) {
+    ctx.fillRect(w*0.1 + Math.random()*w*0.8, h*0.4 + Math.random()*h*0.45, 3, 3);
+  }
+});
+
+// ============================================================
+//  МИР
+// ============================================================
+
+// ---- Пол ----
+const floor = new THREE.Mesh(
+  new THREE.PlaneGeometry(30, 30),
+  new THREE.MeshStandardMaterial({ map: texFloor, roughness: 0.9 })
+);
+floor.rotation.x = -Math.PI / 2;
+floor.receiveShadow = true;
+scene.add(floor);
+
+// ---- Стол (стоит на уровне ~0.9 м, чтобы удобно в VR) ----
+const tableTop = new THREE.Mesh(
+  new THREE.BoxGeometry(2.4, 0.08, 1.6),
+  new THREE.MeshStandardMaterial({ map: texTable, roughness: 0.7 })
+);
+tableTop.position.set(0, 0.9, 1.4);
+tableTop.castShadow = true;
+tableTop.receiveShadow = true;
+scene.add(tableTop);
+
+const legMat = new THREE.MeshStandardMaterial({ map: texWood, roughness: 0.8 });
+for (const x of [-1.0, 1.0]) {
+  for (const z of [0.7, 2.1]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.9, 0.1), legMat);
+    leg.position.set(x, 0.45, z);
+    leg.castShadow = true;
+    scene.add(leg);
+  }
+}
+
+// ---- Зип-пакет ----
+const packet = new THREE.Mesh(
+  new THREE.BoxGeometry(0.32, 0.04, 0.24),
+  new THREE.MeshStandardMaterial({
+    map: texPacket, transparent: true, opacity: 0.9, roughness: 0.4
+  })
+);
+packet.position.set(-0.85, 0.96, 1.5);
+packet.castShadow = true;
+scene.add(packet);
+
+// ---- Дорожка "сахарной пудры" ----
+const powderMat = new THREE.MeshStandardMaterial({ map: texPowder, roughness: 0.95 });
+const LINE_COUNT = 20;
+const LINE_START_X = -0.35;
+const LINE_END_X = 0.85;
+const LINE_Z = 1.55;
+const LINE_Y = 0.96;
+const lineSegments = [];
+
+for (let i = 0; i < LINE_COUNT; i++) {
+  const t = i / (LINE_COUNT - 1);
+  const x = LINE_START_X + (LINE_END_X - LINE_START_X) * t;
+  const seg = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.02, 0.10), powderMat);
+  seg.position.set(x, LINE_Y, LINE_Z);
+  seg.castShadow = true;
+  scene.add(seg);
+  lineSegments.push(seg);
+}
+let lineAmount = 1.0;
+
+// ---- Карта ----
+const card = new THREE.Mesh(
+  new THREE.BoxGeometry(0.42, 0.015, 0.28),
+  new THREE.MeshStandardMaterial({ map: texCard, roughness: 0.5 })
+);
+card.position.set(0.75, 0.95, 1.65);
+card.castShadow = true;
+scene.add(card);
+
+// ============================================================
+//  КУПЮРА — привязана к контроллеру
+// ============================================================
+// В VR купюра всегда в руке (правый контроллер).
+// На столе её нет — она сразу у игрока.
+
+const billMat = new THREE.MeshStandardMaterial({ map: texBill, roughness: 0.6 });
+
+// Плоская купюра
+const billFlat = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.015, 0.22), billMat);
+billFlat.castShadow = true;
+
+// Трубочка
+const billTube = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.035, 0.035, 0.42, 16, 1, true),
+  new THREE.MeshStandardMaterial({
+    map: texBill, roughness: 0.5, side: THREE.DoubleSide
+  })
+);
+billTube.castShadow = true;
+
+// Группа купюры — прикрепляется к контроллеру
+const billGroup = new THREE.Group();
+billGroup.add(billFlat);
+billGroup.add(billTube);
+scene.add(billGroup);
+
+let billRollProgress = 0.0;
+
+// ============================================================
+//  ОБЛАКО ЭФФЕКТА
+// ============================================================
+const cloudMat = new THREE.MeshBasicMaterial({
+  color: 0xffffdd, transparent: true, opacity: 0.0, depthWrite: false
+});
+const effectCloud = new THREE.Mesh(new THREE.SphereGeometry(0.3, 16, 12), cloudMat);
+effectCloud.scale.setScalar(0.001);
+scene.add(effectCloud);
+
+// ============================================================
+//  ЗАТЕМНЕНИЕ (чёрный шар вокруг головы — работает в VR)
+// ============================================================
+const fadeSphereMat = new THREE.MeshBasicMaterial({
+  color: 0x000000,
+  side: THREE.BackSide,
+  transparent: true,
+  opacity: 0.0,
+  depthWrite: false
+});
+const fadeSphere = new THREE.Mesh(new THREE.SphereGeometry(3, 16, 12), fadeSphereMat);
+scene.add(fadeSphere);
+
+// И для 2D-экрана (до входа в VR)
+const fadeOverlay = document.getElementById('fadeOverlay');
+let fadeTarget = 0.0;
+let fadeCurrent = 0.0;
+
+function setFade(v) { fadeTarget = v; }
+
+// ============================================================
+//  КОНТРОЛЛЕР (правый)
+// ============================================================
+let controller = null;
+let controllerGrip = null;
+
+function onSessionStarted(session) {
+  session.addEventListener('end', onSessionEnded);
+
+  renderer.xr.setReferenceSpaceType('local-floor');
+
+  // Получаем контроллеры
+  for (let i = 0; i < 2; i++) {
+    const c = renderer.xr.getController(i);
+    scene.add(c);
+
+    // Луч-указка (визуально)
+    const line = new THREE.Line(
+      new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0, 0),
+        new THREE.Vector3(0, 0, -1)
+      ]),
+      new THREE.LineBasicMaterial({ color: 0x00ff00 })
+    );
+    line.scale.z = 5;
+    c.add(line);
+
+    c.addEventListener('selectstart', () => {
+      if (i === 0) onTriggerPress(); // правый контроллер
+    });
+
+    if (i === 0) controller = c;
+  }
+
+  // Можно привязать купюру к контроллеру
+  if (controller) {
+    controller.add(billGroup);
+    billGroup.position.set(0, 0, -0.1);
+    billGroup.rotation.set(-Math.PI / 2, 0, 0);
+  }
+
+  setFade(0.0);
+}
+
+function onSessionEnded() {
+  if (controller) {
+    scene.remove(billGroup);
+    controller.remove(billGroup);
+  }
+  controller = null;
+}
+
+// ============================================================
+//  СОСТОЯНИЕ ИГРЫ
+// ============================================================
+let state = "idle";
+let stateTime = 0;
+let slideProgress = 0.0;
+let highTimer = 0.0;
+let fallProgress = 0.0;
+let getupProgress = 0.0;
+let shake = 0.0;
+let cloudAlpha = 0.0;
+let cloudSize = 0.0;
+
+let camBasePos = new THREE.Vector3(0, 1.6, 0);
+let fallOffset = 0.0;
+
+function onTriggerPress() {
+  if (state === "idle" && lineAmount > 0.02) {
+    state = "roll";
+    stateTime = 0;
+    billRollProgress = 0.0;
+    slideProgress = 0.0;
+  }
+}
+
+// ============================================================
+//  ИГРОВОЙ ЦИКЛ (renderer.setAnimationLoop — обязательно для VR)
+// ============================================================
+const clock = new THREE.Clock();
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  updateGame(dt);
+  renderer.render(scene, camera);
+});
+
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 100);
+camera.position.set(0, 1.6, 0);
+
+function updateGame(dt) {
+  stateTime += dt;
+
+  // ---- Логика состояний ----
+  if (state === "roll") {
+    billRollProgress = Math.min(1.0, billRollProgress + dt / 0.8);
+    if (billRollProgress >= 1.0) {
+      state = "slide";
+      stateTime = 0;
+      slideProgress = 0.0;
+    }
+  }
+  else if (state === "slide") {
+    slideProgress = Math.min(1.0, slideProgress + dt / 1.6);
+    lineAmount = Math.max(0.0, 1.0 - slideProgress);
+    updateLineVisibility();
+    if (slideProgress >= 1.0) {
+      state = "high";
+      stateTime = 0;
+      highTimer = 1.2;
+      shake = 0.18;
+      cloudSize = 0.2;
+      cloudAlpha = 0.7;
+      lineAmount = 0.0;
+      updateLineVisibility();
+    }
+  }
+  else if (state === "high") {
+    highTimer -= dt;
+    if (highTimer <= 0) {
+      state = "fall";
+      stateTime = 0;
+      fallProgress = 0.0;
+      setFade(0.35);
+    }
+  }
+  else if (state === "fall") {
+    fallProgress = Math.min(1.0, fallProgress + dt / 1.4);
+    const t = fallProgress;
+    const ease = t * t;
+    // Камера опускается вниз (в VR камера — это голова, двигаем rig)
+    fallOffset = -1.4 * ease;
+    setFade(0.35 + 0.65 * ease);
+    if (fallProgress >= 1.0) {
+      state = "blackout";
+      stateTime = 0;
+      setFade(1.0);
+    }
+  }
+  else if (state === "blackout") {
+    setFade(1.0);
+    if (stateTime > 2.5) {
+      state = "getup";
+      stateTime = 0;
+      getupProgress = 0.0;
+    }
+  }
+  else if (state === "getup") {
+    getupProgress = Math.min(1.0, getupProgress + dt / 2.5);
+    const t = getupProgress;
+    const ease = 1 - (1 - t) * (1 - t);
+    fallOffset = -1.4 * (1 - ease);
+    setFade(1.0 - ease);
+    if (getupProgress >= 1.0) {
+      state = "unroll";
+      stateTime = 0;
+      fallOffset = 0;
+      setFade(0.0);
+    }
+  }
+  else if (state === "unroll") {
+    billRollProgress = Math.max(0.0, billRollProgress - dt / 0.8);
+    if (billRollProgress <= 0.001) {
+      state = "idle";
+      stateTime = 0;
+      billRollProgress = 0;
+    }
+  }
+
+  // ---- Применяем падение к rig камеры ----
+  // В WebXR камера управляется системой, поэтому двигаем весь мир
+  // (или camera rig, если он есть). Самый простой способ — сдвинуть
+  // camera.position, но в VR это не сработает. Поэтому двигаем scene.
+  // Но scene содержит и стол — он тоже упадёт. Это ок: ты падаешь
+  // вместе с миром, визуально выглядит как падение.
+  scene.position.y = fallOffset;
+
+  // ---- Купюра ----
+  updateBill();
+
+  // ---- Облако ----
+  updateCloud(dt);
+
+  // ---- Тряска (через scene.position) ----
+  if (shake > 0) {
+    shake = Math.max(0, shake - dt * 0.5);
+    scene.position.x = (Math.random() - 0.5) * shake * 0.2;
+    scene.position.z = (Math.random() - 0.5) * shake * 0.2;
+  } else {
+    scene.position.x = 0;
+    scene.position.z = 0;
+  }
+
+  // ---- Затемнение ----
+  updateFade(dt);
+}
+
+// ============================================================
+//  КУПЮРА (анимация скручивания)
+// ============================================================
+function updateBill() {
+  const roll = billRollProgress;
+
+  // Плоская купюра видна, пока roll < 0.5
+  billFlat.visible = roll < 0.5;
+  billFlat.scale.set(1 - roll * 2 * 0.6, 1, 1 - roll * 2 * 0.4);
+
+  // Трубочка видна после roll >= 0.3
+  billTube.visible = roll >= 0.3;
+
+  if (billTube.visible) {
+    // Трубочка ориентирована вдоль Z контроллера (вперёд)
+    billTube.rotation.set(Math.PI / 2, 0, 0);
+    const scaleT = Math.min(1.0, (roll - 0.3) / 0.7);
+    billTube.scale.set(1, 0.6 + 0.4 * scaleT, 1 + 0.5 * scaleT);
+  }
+}
+
+// ============================================================
+//  ОБЛАКО
+// ============================================================
+function updateCloud(dt) {
+  if (state === "high") {
+    cloudSize += (0.9 - cloudSize) * Math.min(1, dt * 4);
+    cloudAlpha += (0.6 - cloudAlpha) * Math.min(1, dt * 4);
+  } else if (state === "slide") {
+    cloudSize += (0.3 - cloudSize) * Math.min(1, dt * 4);
+    cloudAlpha += (0.2 - cloudAlpha) * Math.min(1, dt * 4);
+  } else {
+    cloudSize += (0.0 - cloudSize) * Math.min(1, dt * 5);
+    cloudAlpha += (0.0 - cloudAlpha) * Math.min(1, dt * 5);
+  }
+  const s = Math.max(0.001, cloudSize);
+  effectCloud.scale.setScalar(s);
+  cloudMat.opacity = Math.max(0, Math.min(1, cloudAlpha));
+
+  // Облако перед камерой (в VR — перед головой)
+  if (renderer.xr.isPresenting) {
+    const xrCam = renderer.xr.getCamera();
+    effectCloud.position.copy(xrCam.position);
+    effectCloud.position.y += 0.0;
+    // чуть вперёд по направлению взгляда
+    const dir = new THREE.Vector3();
+    xrCam.getWorldDirection(dir);
+    effectCloud.position.addScaledVector(dir, 0.3);
+  } else {
+    effectCloud.position.copy(camera.position);
+    effectCloud.position.y += 0.0;
+  }
+}
+
+// ============================================================
+//  ЗАТЕМНЕНИЕ
+// ============================================================
+function updateFade(dt) {
+  fadeCurrent += (fadeTarget - fadeCurrent) * Math.min(1, dt * 5);
+
+  // 2D-оверлей (до входа в VR)
+  fadeOverlay.style.opacity = fadeCurrent.toFixed(3);
+
+  // VR-шар вокруг головы
+  fadeSphereMat.opacity = fadeCurrent;
+
+  if (renderer.xr.isPresenting) {
+    const xrCam = renderer.xr.getCamera();
+    fadeSphere.position.copy(xrCam.position);
+  } else {
+    fadeSphere.position.copy(camera.position);
+  }
+}
+
+// ============================================================
+//  ДОРОЖКА
+// ============================================================
+function updateLineVisibility() {
+  const visibleCount = Math.round(lineSegments.length * lineAmount);
+  lineSegments.forEach((seg, i) => {
+    seg.visible = i < visibleCount;
+  });
+}
+
+// ============================================================
+//  VR КНОПКА
+// ============================================================
+const vrButton = document.getElementById('vrButton');
+vrButton.addEventListener('click', async () => {
+  if (navigator.xr) {
+    const supported = await navigator.xr.isSessionSupported('immersive-vr');
+    if (supported) {
+      const session = await navigator.xr.requestSession('immersive-vr', {
+        optionalFeatures: ['local-floor', 'bounded-floor', 'hand-tracking']
+      });
+      renderer.xr.setSession(session);
+      onSessionStarted(session);
+      vrButton.style.display = 'none';
+    } else {
+      vrButton.textContent = 'VR не поддерживается';
+      vrButton.disabled = true;
+    }
+  } else {
+    vrButton.textContent = 'WebXR не поддерживается';
+    vrButton.disabled = true;
+  }
+});
+
+// ============================================================
+//  РЕСАЙЗ
+// ============================================================
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+updateLineVisibility();
+</script>
+</body>
+</html>
